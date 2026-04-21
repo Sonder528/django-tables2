@@ -54,6 +54,7 @@ Table of contents
     pages/pinned-rows
     pages/filtering
     pages/export
+    pages/table-view-config
 
 .. toctree::
     :maxdepth: 1

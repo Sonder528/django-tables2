@@ -50,6 +50,7 @@ def index(request):
         {
             "table": table,
             "urls": (
+                (reverse("view_config_example"), "View Configuration Example (save/load/share views)"),
                 (reverse("tutorial"), "Tutorial"),
                 (reverse("multiple"), "Multiple tables"),
                 (reverse("filtertableview"), "Filtered tables (with export)"),

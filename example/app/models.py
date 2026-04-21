@@ -1,6 +1,38 @@
+from django.contrib.auth import get_user_model
 from django.db import models
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
+
+User = get_user_model()
+
+
+class SavedTableView(models.Model):
+    name = models.CharField(max_length=255)
+    table_identifier = models.CharField(max_length=512)
+    config_data = models.TextField()
+    user = models.ForeignKey(User, on_delete=models.CASCADE, null=True, blank=True)
+    is_public = models.BooleanField(default=False)
+    is_default = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Saved Table View"
+        verbose_name_plural = "Saved Table Views"
+        unique_together = ["name", "table_identifier", "user"]
+        ordering = ["-updated_at"]
+
+    def __str__(self):
+        return f"{self.name} ({self.table_identifier})"
+
+    def save(self, *args, **kwargs):
+        if self.is_default and self.user:
+            SavedTableView.objects.filter(
+                user=self.user,
+                table_identifier=self.table_identifier,
+                is_default=True,
+            ).exclude(pk=self.pk).update(is_default=False)
+        super().save(*args, **kwargs)
 
 
 class Continent(models.Model):
