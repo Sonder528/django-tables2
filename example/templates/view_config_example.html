@@ -1,0 +1,356 @@
+{% extends "base.html" %}
+{% load django_tables2 %}
+{% load static %}
+
+{% block extrahead %}
+    <link href="https://maxcdn.bootstrapcdn.com/bootstrap/4.6.0/css/bootstrap.min.css" rel="stylesheet" />
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="https://maxcdn.bootstrapcdn.com/bootstrap/4.6.0/js/bootstrap.bundle.min.js"></script>
+    <style>
+        .view-controls {
+            margin-bottom: 20px;
+            padding: 15px;
+            background-color: #f8f9fa;
+            border-radius: 5px;
+        }
+        .share-link {
+            word-break: break-all;
+            font-family: monospace;
+            font-size: 12px;
+        }
+        .column-toggle {
+            margin-right: 10px;
+            margin-bottom: 5px;
+        }
+        .saved-views-list {
+            max-height: 200px;
+            overflow-y: auto;
+        }
+    </style>
+{% endblock %}
+
+{% block body %}
+<div class="container">
+    <h2>Table View Configuration Example</h2>
+    <p>This example demonstrates saving and loading table views, including column visibility, sorting, and pagination.</p>
+
+    <div class="view-controls">
+        <div class="row">
+            <div class="col-md-6">
+                <h4>Column Visibility</h4>
+                <div id="column-controls">
+                    {% for col in table.columns.iterall %}
+                        <div class="form-check form-check-inline column-toggle">
+                            <input class="form-check-input column-checkbox" 
+                                   type="checkbox" 
+                                   id="col-{{ col.name }}" 
+                                   data-column="{{ col.name }}"
+                                   {% if col.visible %}checked{% endif %}>
+                            <label class="form-check-label" for="col-{{ col.name }}">
+                                {{ col.header }}
+                            </label>
+                        </div>
+                    {% endfor %}
+                </div>
+            </div>
+
+            <div class="col-md-6">
+                <h4>Saved Views</h4>
+                <div class="form-inline mb-2">
+                    <input type="text" id="view-name" class="form-control mr-2" placeholder="View name">
+                    <div class="form-check mr-2">
+                        <input type="checkbox" class="form-check-input" id="is-public">
+                        <label class="form-check-label" for="is-public">Public</label>
+                    </div>
+                    <div class="form-check mr-2">
+                        <input type="checkbox" class="form-check-input" id="is-default">
+                        <label class="form-check-label" for="is-default">Default</label>
+                    </div>
+                    <button id="save-view" class="btn btn-primary">Save View</button>
+                </div>
+
+                <div class="saved-views-list">
+                    {% if saved_views %}
+                        <ul class="list-group">
+                        {% for view in saved_views %}
+                            <li class="list-group-item d-flex justify-content-between align-items-center">
+                                <div>
+                                    <a href="javascript:void(0)" class="load-view" data-view-id="{{ view.id }}">
+                                        <strong>{{ view.name }}</strong>
+                                        {% if view.is_default %}<span class="badge badge-success ml-1">Default</span>{% endif %}
+                                        {% if view.is_public %}<span class="badge badge-info ml-1">Public</span>{% endif %}
+                                    </a>
+                                    <br><small class="text-muted">Updated: {{ view.updated_at|date:"Y-m-d H:i" }}</small>
+                                </div>
+                                <div>
+                                    {% if view.user == request.user %}
+                                        <button class="btn btn-sm btn-outline-primary set-default-view" 
+                                                data-view-id="{{ view.id }}"
+                                                {% if view.is_default %}disabled{% endif %}>
+                                            Set Default
+                                        </button>
+                                        <button class="btn btn-sm btn-outline-danger delete-view" 
+                                                data-view-id="{{ view.id }}">
+                                            Delete
+                                        </button>
+                                    {% endif %}
+                                </div>
+                            </li>
+                        {% endfor %}
+                        </ul>
+                    {% else %}
+                        <p class="text-muted">No saved views yet.</p>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+        <hr>
+
+        <div class="row">
+            <div class="col-md-12">
+                <h4>Share Current View</h4>
+                <div class="form-group">
+                    <label>Standard Share URL:</label>
+                    <div class="input-group">
+                        <input type="text" class="form-control share-link" 
+                               value="{{ request.scheme }}://{{ request.get_host }}{{ share_url }}" 
+                               id="share-url" readonly>
+                        <div class="input-group-append">
+                            <button class="btn btn-outline-secondary copy-btn" data-target="#share-url">
+                                Copy
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>Encoded Share URL (shorter):</label>
+                    <div class="input-group">
+                        <input type="text" class="form-control share-link" 
+                               value="{{ request.scheme }}://{{ request.get_host }}{{ encoded_share_url }}" 
+                               id="encoded-share-url" readonly>
+                        <div class="input-group-append">
+                            <button class="btn btn-outline-secondary copy-btn" data-target="#encoded-share-url">
+                                Copy
+                            </button>
+                        </div>
+                    </div>
+                    <small class="text-muted">This URL uses base64 encoding and excludes page number for sharing.</small>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="table-container">
+        {% render_table table %}
+    </div>
+
+    <div class="mt-4">
+        <h4>How it works:</h4>
+        <ul>
+            <li><strong>Column Visibility:</strong> Toggle columns on/off using the checkboxes above.</li>
+            <li><strong>Save View:</strong> Enter a name and click "Save View" to save current configuration.</li>
+            <li><strong>Load View:</strong> Click on a saved view name to restore its configuration.</li>
+            <li><strong>Share:</strong> Copy the share URL to share the current view with others.</li>
+            <li><strong>Default View:</strong> Set a view as default to load it automatically on page visit.</li>
+        </ul>
+    </div>
+</div>
+
+<script>
+const TABLE_IDENTIFIER = "{{ table_identifier }}";
+
+function getCurrentViewConfig() {
+    const visibleColumns = [];
+    const hiddenColumns = [];
+    
+    $('.column-checkbox').each(function() {
+        const colName = $(this).data('column');
+        if ($(this).is(':checked')) {
+            visibleColumns.push(colName);
+        } else {
+            hiddenColumns.push(colName);
+        }
+    });
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const sortParam = urlParams.get('sort') || urlParams.get('{{ table.prefix }}sort');
+    const orderBy = sortParam ? sortParam.split(',') : [];
+    
+    const pageParam = urlParams.get('page') || urlParams.get('{{ table.prefix }}page');
+    const page = pageParam ? parseInt(pageParam) : 1;
+    
+    const perPageParam = urlParams.get('per_page') || urlParams.get('{{ table.prefix }}per_page');
+    const perPage = perPageParam ? parseInt(perPageParam) : 25;
+
+    return {
+        order_by: orderBy,
+        page: page,
+        per_page: perPage,
+        visible_columns: visibleColumns,
+        hidden_columns: hiddenColumns,
+        extra_data: {}
+    };
+}
+
+function refreshWithColumns() {
+    const visibleColumns = [];
+    $('.column-checkbox:checked').each(function() {
+        visibleColumns.push($(this).data('column'));
+    });
+
+    const url = new URL(window.location.href);
+    if (visibleColumns.length > 0) {
+        url.searchParams.set('cols', visibleColumns.join(','));
+    } else {
+        url.searchParams.delete('cols');
+    }
+    window.location.href = url.toString();
+}
+
+$('.column-checkbox').on('change', function() {
+    refreshWithColumns();
+});
+
+$('#save-view').on('click', function() {
+    const name = $('#view-name').val().trim();
+    if (!name) {
+        alert('Please enter a view name');
+        return;
+    }
+
+    const config = getCurrentViewConfig();
+    
+    $.ajax({
+        url: '{% url "save_table_view" %}',
+        method: 'POST',
+        contentType: 'application/json',
+        data: JSON.stringify({
+            name: name,
+            table_identifier: TABLE_IDENTIFIER,
+            config_data: config,
+            is_public: $('#is-public').is(':checked'),
+            is_default: $('#is-default').is(':checked')
+        }),
+        headers: {
+            'X-CSRFToken': '{{ csrf_token }}'
+        },
+        success: function(response) {
+            alert(response.message);
+            location.reload();
+        },
+        error: function(xhr) {
+            const error = xhr.responseJSON?.error || 'Failed to save view';
+            alert('Error: ' + error);
+        }
+    });
+});
+
+$('.load-view').on('click', function() {
+    const viewId = $(this).data('view-id');
+    
+    $.ajax({
+        url: `/views/load/${viewId}/`,
+        method: 'GET',
+        success: function(response) {
+            if (response.success) {
+                const config = response.config;
+                const url = new URL(window.location.href);
+                
+                if (config.order_by && config.order_by.length > 0) {
+                    url.searchParams.set('sort', config.order_by.join(','));
+                } else {
+                    url.searchParams.delete('sort');
+                }
+                
+                if (config.page > 1) {
+                    url.searchParams.set('page', config.page);
+                } else {
+                    url.searchParams.delete('page');
+                }
+                
+                if (config.per_page !== 25) {
+                    url.searchParams.set('per_page', config.per_page);
+                } else {
+                    url.searchParams.delete('per_page');
+                }
+                
+                if (config.visible_columns && config.visible_columns.length > 0) {
+                    url.searchParams.set('cols', config.visible_columns.join(','));
+                } else {
+                    url.searchParams.delete('cols');
+                }
+                
+                if (config.hidden_columns && config.hidden_columns.length > 0) {
+                    url.searchParams.set('hidden', config.hidden_columns.join(','));
+                } else {
+                    url.searchParams.delete('hidden');
+                }
+                
+                window.location.href = url.toString();
+            }
+        },
+        error: function(xhr) {
+            const error = xhr.responseJSON?.error || 'Failed to load view';
+            alert('Error: ' + error);
+        }
+    });
+});
+
+$('.delete-view').on('click', function() {
+    const viewId = $(this).data('view-id');
+    if (!confirm('Are you sure you want to delete this view?')) {
+        return;
+    }
+    
+    $.ajax({
+        url: `/views/delete/${viewId}/`,
+        method: 'POST',
+        headers: {
+            'X-CSRFToken': '{{ csrf_token }}'
+        },
+        success: function(response) {
+            alert(response.message);
+            location.reload();
+        },
+        error: function(xhr) {
+            const error = xhr.responseJSON?.error || 'Failed to delete view';
+            alert('Error: ' + error);
+        }
+    });
+});
+
+$('.set-default-view').on('click', function() {
+    const viewId = $(this).data('view-id');
+    
+    $.ajax({
+        url: `/views/default/${viewId}/`,
+        method: 'POST',
+        headers: {
+            'X-CSRFToken': '{{ csrf_token }}'
+        },
+        success: function(response) {
+            alert(response.message);
+            location.reload();
+        },
+        error: function(xhr) {
+            const error = xhr.responseJSON?.error || 'Failed to set default view';
+            alert('Error: ' + error);
+        }
+    });
+});
+
+$('.copy-btn').on('click', function() {
+    const target = $(this).data('target');
+    const input = $(target)[0];
+    input.select();
+    document.execCommand('copy');
+    
+    const originalText = $(this).text();
+    $(this).text('Copied!');
+    setTimeout(() => {
+        $(this).text(originalText);
+    }, 2000);
+});
+</script>
+{% endblock %}
