@@ -6,6 +6,7 @@ from django.test.utils import override_settings
 import django_tables2 as tables
 from django_tables2 import Table, TableViewConfig, TableViewMixin
 from django_tables2.views_config import (
+    ViewConfigRequestConfig,
     decode_share_url,
     generate_encoded_share_url,
     generate_share_url,
@@ -373,3 +374,272 @@ class TableViewConfigIntegrationTest(TestCase):
         self.assertEqual(restored.page, config.page)
         self.assertEqual(restored.per_page, config.per_page)
         self.assertEqual(restored.visible_columns, config.visible_columns)
+
+
+class ViewConfigRequestConfigTest(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        for region in MEMORY_DATA:
+            Region.objects.create(**region)
+
+    def test_apply_view_config_sorting(self):
+        request = build_request("/")
+        view_config = TableViewConfig(
+            order_by=["-name"],
+            visible_columns=["name"],
+        )
+
+        table = SimpleTable(Region.objects.all())
+        config = ViewConfigRequestConfig(request, paginate=True, view_config=view_config)
+        config.configure(table)
+
+        self.assertEqual(list(table.order_by), ["-name"])
+        self.assertTrue(table.columns["name"].visible)
+        self.assertFalse(table.columns["population"].visible)
+
+    def test_url_sort_overrides_view_config(self):
+        view_config = TableViewConfig(order_by=["-name"])
+        request = build_request("/?sort=population")
+
+        table = SimpleTable(Region.objects.all())
+        config = ViewConfigRequestConfig(request, paginate=True, view_config=view_config)
+        config.configure(table)
+
+        self.assertEqual(list(table.order_by), ["population"])
+
+    def test_view_config_pagination(self):
+        view_config = TableViewConfig(page=2, per_page=2)
+        request = build_request("/")
+
+        table = SimpleTable(Region.objects.all())
+        config = ViewConfigRequestConfig(request, paginate=True, view_config=view_config)
+        config.configure(table)
+
+        self.assertTrue(hasattr(table, "page"))
+        self.assertEqual(table.page.number, 2)
+        self.assertEqual(table.paginator.per_page, 2)
+
+    def test_url_pagination_overrides_view_config(self):
+        view_config = TableViewConfig(page=2, per_page=2)
+        request = build_request("/?page=1&per_page=1")
+
+        table = SimpleTable(Region.objects.all())
+        config = ViewConfigRequestConfig(request, paginate=True, view_config=view_config)
+        config.configure(table)
+
+        self.assertEqual(table.page.number, 1)
+        self.assertEqual(table.paginator.per_page, 1)
+
+    def test_no_pagination(self):
+        view_config = TableViewConfig(page=2, per_page=2)
+        request = build_request("/")
+
+        table = SimpleTable(Region.objects.all())
+        config = ViewConfigRequestConfig(request, paginate=False, view_config=view_config)
+        config.configure(table)
+
+        self.assertFalse(hasattr(table, "page"))
+
+
+class CoreScenarioTest(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        for region in MEMORY_DATA:
+            Region.objects.create(**region)
+
+    def test_scenario_1_save_view_state(self):
+        original_config = TableViewConfig(
+            name="My Favorite View",
+            order_by=["-population"],
+            page=1,
+            per_page=10,
+            visible_columns=["name", "population"],
+            extra_data={"note": "Sorted by population descending"},
+        )
+
+        json_str = original_config.to_json()
+        saved_config = TableViewConfig.from_json(json_str)
+
+        self.assertEqual(saved_config.name, "My Favorite View")
+        self.assertEqual(saved_config.order_by, ["-population"])
+        self.assertEqual(saved_config.visible_columns, ["name", "population"])
+        self.assertEqual(saved_config.extra_data, {"note": "Sorted by population descending"})
+
+    def test_scenario_2_refresh_and_restore_from_url(self):
+        class TestView(TableViewMixin, tables.SingleTableMixin):
+            table_class = SimpleTable
+            table_pagination = {"per_page": 2}
+
+            def get_table_data(self):
+                return Region.objects.all()
+
+        request = build_request("/?sort=-name&page=2&cols=name")
+        view = TestView()
+        view.request = request
+
+        table = view.get_table()
+
+        self.assertEqual(list(table.order_by), ["-name"])
+        self.assertEqual(table.page.number, 2)
+        self.assertTrue(table.columns["name"].visible)
+        self.assertFalse(table.columns["population"].visible)
+
+    def test_scenario_3_share_encoded_url(self):
+        original_config = TableViewConfig(
+            order_by=["population"],
+            page=2,
+            per_page=2,
+            visible_columns=["name"],
+        )
+        encoded = original_config.to_base64()
+
+        class TestView(TableViewMixin, tables.SingleTableMixin):
+            table_class = SimpleTable
+            table_pagination = {"per_page": 10}
+
+            def get_table_data(self):
+                return Region.objects.all()
+
+        request = build_request(f"/?v={encoded}")
+        view = TestView()
+        view.request = request
+
+        table = view.get_table()
+
+        self.assertEqual(list(table.order_by), ["population"])
+        self.assertEqual(table.page.number, 2)
+        self.assertEqual(table.paginator.per_page, 2)
+        self.assertTrue(table.columns["name"].visible)
+        self.assertFalse(table.columns["population"].visible)
+
+    def test_scenario_4_generate_and_decode_share_url(self):
+        table = SimpleTable(Region.objects.all())
+        table.order_by = ["-name"]
+
+        share_url = generate_encoded_share_url(None, table, include_page=False)
+        self.assertIn("?v=", share_url)
+
+        from urllib.parse import urlparse, parse_qs
+        parsed = urlparse(share_url)
+        params = parse_qs(parsed.query)
+        encoded = params.get("v", [None])[0]
+
+        self.assertIsNotNone(encoded)
+
+        decoded = decode_share_url({"v": encoded})
+        self.assertIsNotNone(decoded)
+        self.assertEqual(decoded.order_by, ["-name"])
+        self.assertEqual(decoded.page, 1)
+
+    def test_scenario_5_column_visibility_toggle(self):
+        table = SimpleTable(Region.objects.all())
+        self.assertTrue(table.columns["name"].visible)
+        self.assertTrue(table.columns["population"].visible)
+
+        config = TableViewConfig(visible_columns=["name"])
+        config.apply_to_table(table)
+
+        self.assertTrue(table.columns["name"].visible)
+        self.assertFalse(table.columns["population"].visible)
+
+        config2 = TableViewConfig(hidden_columns=["name"])
+        config2.apply_to_table(table)
+
+        self.assertFalse(table.columns["name"].visible)
+
+    def test_scenario_6_full_cycle_save_refresh_share(self):
+        original_config = TableViewConfig(
+            name="Production View",
+            order_by=["-population", "name"],
+            page=1,
+            per_page=5,
+            visible_columns=["name", "population"],
+        )
+
+        json_str = original_config.to_json()
+
+        restored_config = TableViewConfig.from_json(json_str)
+        self.assertEqual(restored_config.name, "Production View")
+        self.assertEqual(restored_config.order_by, ["-population", "name"])
+        self.assertEqual(restored_config.per_page, 5)
+        self.assertEqual(restored_config.visible_columns, ["name", "population"])
+
+        encoded = restored_config.to_base64()
+
+        from_url_config = TableViewConfig.from_base64(encoded)
+        self.assertEqual(from_url_config.name, "Production View")
+        self.assertEqual(from_url_config.order_by, ["-population", "name"])
+
+        class TestView(TableViewMixin, tables.SingleTableMixin):
+            table_class = SimpleTable
+            table_pagination = {"per_page": 25}
+
+            def get_table_data(self):
+                return Region.objects.all()
+
+        request = build_request(f"/?v={encoded}")
+        view = TestView()
+        view.request = request
+
+        table = view.get_table()
+        self.assertEqual(list(table.order_by), ["-population", "name"])
+        self.assertEqual(table.paginator.per_page, 5)
+
+
+class TableViewConfigEdgeCaseTest(TestCase):
+    def test_empty_config(self):
+        config = TableViewConfig()
+        self.assertEqual(config.to_dict(), {
+            "name": "",
+            "order_by": [],
+            "page": 1,
+            "per_page": 25,
+            "visible_columns": [],
+            "hidden_columns": [],
+            "extra_data": {},
+        })
+
+    def test_invalid_base64(self):
+        config = TableViewConfig.from_base64("invalid!!!")
+        self.assertEqual(config.name, "")
+        self.assertEqual(config.page, 1)
+
+    def test_invalid_json(self):
+        config = TableViewConfig.from_json("not valid json")
+        self.assertEqual(config.name, "")
+
+    def test_partial_query_params(self):
+        config = TableViewConfig.from_query_params({"sort": "name"})
+        self.assertEqual(config.order_by, ["name"])
+        self.assertEqual(config.page, 1)
+        self.assertEqual(config.per_page, 25)
+
+    def test_prefix_handling(self):
+        config = TableViewConfig(
+            order_by=["name"],
+            page=2,
+        )
+        params = config.to_query_params(prefix="t1-")
+
+        self.assertEqual(params["t1-sort"], "name")
+        self.assertEqual(params["t1-page"], "2")
+
+        restored = TableViewConfig.from_query_params(params, prefix="t1-")
+        self.assertEqual(restored.order_by, ["name"])
+        self.assertEqual(restored.page, 2)
+
+    def test_visible_columns_overrides_hidden(self):
+        table = SimpleTable(MEMORY_DATA)
+        self.assertTrue(table.columns["name"].visible)
+        self.assertTrue(table.columns["population"].visible)
+
+        config = TableViewConfig(
+            visible_columns=["name"],
+            hidden_columns=["name"],
+        )
+        config.apply_to_table(table)
+
+        self.assertTrue(table.columns["name"].visible)
+        self.assertFalse(table.columns["population"].visible)

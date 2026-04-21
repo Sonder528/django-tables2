@@ -4,8 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import urlencode
 
-from django.core.exceptions import ImproperlyConfigured
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.core.paginator import EmptyPage, PageNotAnInteger
 
 from .config import RequestConfig
 from .tables import Table
@@ -165,9 +164,44 @@ class ViewConfigRequestConfig(RequestConfig):
         self.view_config = view_config
 
     def configure(self, table):
+        table.request = self.request
+
         if self.view_config:
             self.view_config.apply_to_table(table, self.request)
-        return super().configure(table)
+
+        order_by = self.request.GET.getlist(table.prefixed_order_by_field)
+        if order_by:
+            table.order_by = order_by
+
+        if self.paginate:
+            if hasattr(self.paginate, "items"):
+                kwargs = dict(self.paginate)
+            else:
+                kwargs = {}
+
+            for arg in ("page", "per_page"):
+                name = getattr(table, f"prefixed_{arg}_field")
+                try:
+                    kwargs[arg] = int(self.request.GET[name])
+                except (ValueError, KeyError):
+                    if self.view_config:
+                        if arg == "page" and self.view_config.page > 1:
+                            kwargs[arg] = self.view_config.page
+                        elif arg == "per_page" and self.view_config.per_page != 25:
+                            kwargs[arg] = self.view_config.per_page
+
+            silent = kwargs.pop("silent", True)
+            if not silent:
+                table.paginate(**kwargs)
+            else:
+                try:
+                    table.paginate(**kwargs)
+                except PageNotAnInteger:
+                    table.page = table.paginator.page(1)
+                except EmptyPage:
+                    table.page = table.paginator.page(table.paginator.num_pages)
+
+        return table
 
 
 def generate_share_url(
@@ -175,7 +209,6 @@ def generate_share_url(
     table: Table,
     view_name: str = "",
     include_page: bool = True,
-    allowed_hosts: Optional[list[str]] = None,
 ) -> str:
     config = TableViewConfig.from_table(table, name=view_name)
 
@@ -242,7 +275,15 @@ class TableViewMixin:
             if config:
                 return config
 
-        if self.view_config_param in request.GET or "sort" in request.GET or "page" in request.GET:
+        view_params = {
+            self.view_config_param,
+            "sort",
+            "page",
+            "per_page",
+            "cols",
+            "hidden",
+        }
+        if view_params & set(request.GET.keys()):
             return TableViewConfig.from_query_params(request.GET, prefix=getattr(self, "table_prefix", ""))
 
         return None
@@ -253,13 +294,70 @@ class TableViewMixin:
         return self.__class__.__name__
 
     def get_table(self, **kwargs):
-        table = super().get_table(**kwargs)
+        table_class = self.get_table_class()
+        table = table_class(data=self.get_table_data(), **kwargs)
+
         view_config = self.get_view_config()
 
-        if view_config:
-            view_config.apply_to_table(table, self.request)
+        paginate = self.get_table_pagination(table)
 
-        return table
+        return ViewConfigRequestConfig(
+            self.request,
+            paginate=paginate,
+            view_config=view_config,
+        ).configure(table)
+
+    def get_table_class(self):
+        if hasattr(self, "table_class") and self.table_class:
+            return self.table_class
+        if hasattr(self, "model") and self.model:
+            from . import tables
+            return tables.table_factory(self.model)
+
+        name = type(self).__name__
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured(f"You must either specify {name}.table_class or {name}.model")
+
+    def get_table_data(self):
+        if hasattr(self, "table_data") and self.table_data is not None:
+            return self.table_data
+        elif hasattr(self, "object_list"):
+            return self.object_list
+        elif hasattr(self, "get_queryset"):
+            return self.get_queryset()
+
+        view_name = type(self).__name__
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured(f"Table data was not specified. Define {view_name}.table_data")
+
+    def get_table_pagination(self, table):
+        if not hasattr(self, "table_pagination"):
+            return True
+
+        paginate = self.table_pagination
+        if paginate is False:
+            return False
+
+        paginate = {}
+
+        if hasattr(self, "get_paginate_by"):
+            paginate_by = self.get_paginate_by(table.data)
+            if paginate_by is not None:
+                paginate["per_page"] = paginate_by
+
+        if hasattr(self, "paginator_class") and self.paginator_class:
+            paginate["paginator_class"] = self.paginator_class
+
+        if hasattr(self, "paginate_orphans") and getattr(self, "paginate_orphans", 0) != 0:
+            paginate["orphans"] = self.paginate_orphans
+
+        if hasattr(self, "table_pagination") and self.table_pagination:
+            paginate.update(self.table_pagination)
+
+        if not paginate and (not hasattr(self, "table_pagination") or self.table_pagination is None):
+            return True
+
+        return paginate
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
